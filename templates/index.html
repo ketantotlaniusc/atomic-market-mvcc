@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Atomic-Market: PostgreSQL MVCC Visualizer</title>
+<style>
+:root {
+  --bg:           #0d1117;
+  --bg-card:      #161b22;
+  --bg-card2:     #1c2128;
+  --border:       #30363d;
+  --text:         #e6edf3;
+  --muted:        #8b949e;
+  --green:        #3fb950;
+  --green-dim:    #122118;
+  --green-bd:     #238636;
+  --red:          #f85149;
+  --red-dim:      #2d1115;
+  --red-bd:       #da3633;
+  --blue:         #58a6ff;
+  --yellow:       #e3b341;
+  --purple:       #bc8cff;
+  --orange:       #f0883e;
+  --cyan:         #39d0d8;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  background:var(--bg);color:var(--text);
+  font-family:'SF Mono',Consolas,Monaco,monospace;font-size:13px;
+  height:100vh;display:flex;flex-direction:column;overflow:hidden;
+}
+
+/* ── HEADER ── */
+header{
+  background:var(--bg-card);border-bottom:1px solid var(--border);
+  padding:10px 18px;display:flex;align-items:center;gap:14px;flex-shrink:0;
+}
+header h1{font-size:15px;color:var(--blue);white-space:nowrap}
+header .sub{color:var(--muted);font-size:11px}
+header .tag{
+  margin-left:auto;background:#21262d;border:1px solid var(--border);
+  border-radius:20px;padding:2px 10px;font-size:10px;color:var(--muted);white-space:nowrap;
+}
+
+/* ── STATS BAR ── */
+.stats{display:flex;border-bottom:1px solid var(--border);flex-shrink:0}
+.stat{flex:1;padding:8px 14px;border-right:1px solid var(--border);}
+.stat:last-child{border-right:none}
+.stat-lbl{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.4px;margin-bottom:2px}
+.stat-val{font-size:20px;font-weight:700;color:var(--text);transition:color .3s}
+.stat-val.c-green{color:var(--green)}
+.stat-val.c-red{color:var(--red)}
+.stat-val.c-blue{color:var(--blue)}
+.stat-val.c-purple{color:var(--purple)}
+
+/* ── OVERVIEW STRIP ── */
+.overview-strip{
+  display:flex;border-bottom:1px solid var(--border);flex-shrink:0;
+  background:var(--bg-card2);
+}
+.ov-card{
+  flex:1;padding:7px 14px;border-right:1px solid var(--border);
+  display:flex;flex-direction:column;gap:2px;min-width:0;
+}
+.ov-card:last-child{border-right:none}
+.ov-title{
+  font-size:9px;text-transform:uppercase;letter-spacing:.5px;
+  color:var(--muted);margin-bottom:1px;
+}
+.ov-row{
+  display:flex;align-items:baseline;gap:10px;font-size:11px;flex-wrap:wrap;
+}
+.ov-key{color:var(--muted);font-size:10px;flex-shrink:0}
+.ov-val{font-weight:700;font-size:13px}
+.ov-val.c-green{color:var(--green)}
+.ov-val.c-red{color:var(--red)}
+.ov-val.c-blue{color:var(--blue)}
+.ov-val.c-purple{color:var(--purple)}
+.ov-val.c-yellow{color:var(--yellow)}
+.ov-val.c-muted{color:var(--muted)}
+.ov-badge{
+  font-size:9px;font-weight:700;padding:1px 6px;border-radius:10px;
+  white-space:nowrap;align-self:center;
+}
+.ov-badge.none{background:#21262d;color:var(--muted)}
+.ov-badge.seq{background:#2a1f00;border:1px solid var(--yellow);color:var(--yellow)}
+.ov-badge.idx{background:#0b2042;border:1px solid var(--blue);color:var(--blue)}
+.ov-badge.proven{background:#0f2b10;border:1px solid var(--green);color:var(--green)}
+.ov-badge.waiting{background:#1a0a2e;border:1px solid var(--purple);color:var(--purple)}
+.ov-badge.bloat{background:#2d1115;border:1px solid var(--red-bd);color:var(--red)}
+.ov-badge.clean{background:#0f2b10;border:1px solid var(--green-bd);color:var(--green)}
+.ov-proof-line{
+  font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ov-proof-line.proven{color:var(--green);font-weight:600}
+
+/* ── MAIN ── */
+.main{display:flex;flex:1;overflow:hidden}
+
+/* ── LEFT PANEL ── */
+.left{
+  width:270px;flex-shrink:0;border-right:1px solid var(--border);
+  overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px;
+}
+.phase-card{
+  background:var(--bg-card);border:1px solid var(--border);
+  border-radius:6px;padding:10px;
+}
+.phase-card h3{
+  font-size:11px;color:var(--blue);text-transform:uppercase;
+  letter-spacing:.5px;margin-bottom:5px;
+}
+.phase-card p{color:var(--muted);font-size:11px;margin-bottom:8px;line-height:1.5}
+.btn{
+  width:100%;background:#21262d;border:1px solid var(--border);color:var(--text);
+  padding:7px 10px;border-radius:4px;cursor:pointer;
+  font-family:inherit;font-size:11px;transition:all .2s;
+}
+.btn:hover{background:#2d333b;border-color:var(--blue);color:var(--blue)}
+.btn:disabled{opacity:.35;cursor:not-allowed}
+.btn.running{background:#0d2a4a;border-color:var(--blue);color:var(--blue);animation:pulse-border 1.2s infinite}
+@keyframes pulse-border{0%,100%{box-shadow:0 0 0 0 rgba(88,166,255,.4)}50%{box-shadow:0 0 0 3px rgba(88,166,255,.1)}}
+
+/* ── OBSERVER PANEL ── */
+.obs-panel{
+  background:#110a2a;border:1px solid #3b1d7d;border-radius:6px;padding:10px;
+  display:none;
+}
+.obs-panel h3{font-size:11px;color:var(--purple);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px;
+  display:flex;align-items:center;gap:6px;}
+.obs-panel h3::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;
+  background:var(--purple);animation:obs-blink 1.4s infinite;}
+@keyframes obs-blink{0%,100%{opacity:1}50%{opacity:.2}}
+.obs-row{font-size:11px;color:var(--muted);margin-bottom:3px}
+.obs-row b{color:var(--text)}
+
+/* Snapshot read box */
+.obs-snap-box{
+  display:flex;gap:6px;margin:8px 0;
+}
+.obs-snap-col{
+  flex:1;background:#1a0a35;border:1px solid #4a1d8c;border-radius:4px;
+  padding:6px 8px;text-align:center;
+}
+.obs-snap-col.live-col{background:#0f1e10;border-color:var(--green-bd)}
+.obs-snap-label{font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin-bottom:3px}
+.obs-snap-val{font-size:22px;font-weight:700}
+.obs-snap-col .obs-snap-val{color:var(--purple)}
+.obs-snap-col.live-col .obs-snap-val{color:var(--green)}
+.obs-proof{font-size:11px;color:var(--green);text-align:center;margin-top:5px;min-height:14px;font-weight:600}
+
+/* Legend */
+.legend{margin-top:auto;padding-top:8px;border-top:1px solid var(--border)}
+.legend-title{font-size:10px;color:var(--text);margin-bottom:5px}
+.legend-row{font-size:10px;color:var(--muted);margin-bottom:3px;display:flex;align-items:center;gap:6px}
+.dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.dot.live{background:var(--green)}.dot.dead{background:var(--red)}.dot.blue{background:var(--blue)}
+
+/* ── RIGHT PANEL ── */
+.right{flex:1;display:flex;flex-direction:column;overflow:hidden}
+
+/* HEAP */
+.heap-wrap{flex:1;overflow-y:auto;padding:10px}
+.section-hdr{
+  font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;
+  margin-bottom:8px;display:flex;align-items:center;gap:8px;
+}
+.section-hdr::after{content:'';flex:1;height:1px;background:var(--border)}
+.view-toggle{
+  background:none;border:1px solid var(--border);color:var(--muted);
+  padding:2px 8px;border-radius:3px;cursor:pointer;font-size:10px;font-family:inherit;
+}
+.view-toggle:hover{color:var(--text)}
+.view-toggle.active{color:var(--blue);border-color:var(--blue)}
+
+/* Heap grid */
+#heap-grid{display:flex;flex-wrap:wrap;gap:7px;align-content:flex-start}
+.tuple-slot{
+  width:105px;border-radius:5px;padding:7px 8px;border:1px solid;
+  transition:background .3s,border-color .3s,opacity .3s;position:relative;
+}
+.tuple-slot.live{background:var(--green-dim);border-color:var(--green-bd);animation:fadeIn .35s ease}
+.tuple-slot.dead{background:var(--red-dim);border-color:var(--red-bd);opacity:.7}
+
+/* Scanning pulse — yellow highlight during Seq Scan */
+.tuple-slot.seq-scanning{
+  border-color:var(--yellow) !important;
+  background:#1e1a00 !important;
+  animation:seqScan .7s ease forwards !important;
+}
+@keyframes seqScan{
+  0%{box-shadow:0 0 0 0 rgba(227,179,65,.5)}
+  40%{box-shadow:0 0 0 5px rgba(227,179,65,.25);background:#2a2400}
+  100%{box-shadow:0 0 0 0 rgba(227,179,65,0)}
+}
+
+/* Index scan highlight — blue glow */
+.tuple-slot.idx-scanning{
+  border-color:var(--blue) !important;
+  animation:idxScan .8s ease forwards !important;
+}
+@keyframes idxScan{
+  0%{box-shadow:0 0 0 0 rgba(88,166,255,.6)}
+  40%{box-shadow:0 0 0 6px rgba(88,166,255,.3)}
+  100%{box-shadow:0 0 0 0 rgba(88,166,255,0)}
+}
+
+/* Observer snapshot — purple ring on snapshot tuple */
+.tuple-slot.obs-reading{
+  border-color:var(--purple) !important;
+  box-shadow:0 0 0 3px rgba(188,140,255,.25);
+}
+
+.slot-num{font-size:9px;color:var(--muted);margin-bottom:4px}
+.field{font-size:11px;margin-bottom:1px}
+.field .k{color:var(--muted)}.field .v{color:var(--text)}
+.state-badge{display:inline-block;font-size:9px;font-weight:700;padding:1px 5px;border-radius:3px;margin-top:4px;}
+.tuple-slot.live .state-badge{background:var(--green-bd);color:#fff}
+.tuple-slot.dead .state-badge{background:var(--red-bd);color:#fff}
+
+/* Scan mode banner */
+.scan-banner{
+  display:none;font-size:11px;padding:4px 10px;border-radius:4px;
+  margin-bottom:8px;border:1px solid;
+}
+.scan-banner.seq{background:#1e1a00;border-color:var(--yellow);color:var(--yellow)}
+.scan-banner.idx{background:#0b1e38;border-color:var(--blue);color:var(--blue)}
+.scan-banner.active{display:block}
+
+@keyframes fadeIn{from{opacity:0;transform:scale(.75)}to{opacity:1;transform:scale(1)}}
+@keyframes dieFade{0%{opacity:1}40%{opacity:.2;background:#4a0808}100%{opacity:.7;background:var(--red-dim)}}
+.tuple-slot.dying{animation:dieFade .4s ease forwards}
+@keyframes vacuumGone{from{opacity:.7;transform:scale(1)}to{opacity:0;transform:scale(.5)}}
+.tuple-slot.vacuuming{animation:vacuumGone .3s ease forwards}
+.empty-heap{color:var(--muted);font-size:12px;padding:20px;text-align:center;width:100%}
+
+/* ── Table view (pageinspect-style) ── */
+#heap-table-wrap{display:none;overflow-x:auto;font-family:'SF Mono',Consolas,Monaco,monospace}
+.dump-header{
+  font-size:11px;color:var(--muted);padding:6px 0 4px;letter-spacing:.3px;
+  border-bottom:1px solid var(--border);margin-bottom:0;
+}
+.dump-header span{color:var(--cyan)}
+.dump-divider{color:var(--border);font-size:11px;padding:2px 0;letter-spacing:.3px}
+#heap-table{width:100%;border-collapse:collapse;font-size:12px}
+#heap-table th{
+  background:var(--bg-card2);color:var(--muted);
+  font-size:11px;padding:5px 14px;border-bottom:1px solid var(--border);
+  text-align:left;font-weight:400;letter-spacing:.3px;
+}
+#heap-table td{
+  padding:4px 14px;border-bottom:1px solid #191d23;
+  transition:background .2s;
+}
+#heap-table tr.live td{color:var(--green);background:rgba(35,134,54,.07)}
+#heap-table tr.dead td{color:var(--muted);background:rgba(218,54,51,.07)}
+#heap-table tr.live td:last-child{color:var(--green);font-weight:700}
+#heap-table tr.dead td:last-child{color:var(--red);font-weight:700}
+/* Row scan animations */
+#heap-table tr.seq-scanning td{animation:rowSeq .65s ease}
+#heap-table tr.idx-scanning td{animation:rowIdx .9s ease}
+#heap-table tr.obs-reading td{background:rgba(188,140,255,.12)!important;color:var(--purple)!important}
+#heap-table tr.dying td{animation:rowDie .4s ease forwards}
+@keyframes rowSeq{0%{background:transparent}40%{background:rgba(227,179,65,.25)}100%{background:inherit}}
+@keyframes rowIdx{0%{background:transparent}40%{background:rgba(88,166,255,.25)}100%{background:inherit}}
+@keyframes rowDie{0%{opacity:1}50%{background:rgba(218,54,51,.35)}100%{opacity:.6}}
+
+/* B-Tree section */
+.btree-section{
+  height:165px;border-top:1px solid var(--border);padding:10px;flex-shrink:0;overflow:hidden;
+}
+#btree-viz{display:flex;flex-direction:column;align-items:center;gap:5px;height:100%}
+.no-idx-msg{color:var(--muted);font-size:11px;margin-top:16px}
+.btree-row{display:flex;gap:10px;justify-content:center}
+.btree-node{border:1px solid;border-radius:4px;padding:5px 12px;font-size:11px;text-align:center;line-height:1.5;}
+.btree-node.root{border-color:var(--blue);background:#0b2042;color:var(--blue)}
+.btree-node.leaf{border-color:var(--green);background:var(--green-dim);color:var(--green)}
+.btree-node.heap-ref{border-color:var(--border);background:var(--bg-card2);color:var(--muted);font-size:10px}
+.btree-conn{width:1px;height:10px;background:var(--border);margin:0 auto}
+.btree-lbl{font-size:9px;color:var(--muted);text-align:center}
+
+/* ── LOG PANEL ── */
+.log-panel{height:175px;border-top:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0}
+.log-hdr{
+  display:flex;align-items:center;padding:5px 12px;
+  border-bottom:1px solid var(--border);background:var(--bg-card);gap:10px;flex-shrink:0;
+}
+.log-hdr h3{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;flex:1}
+.log-cnt{font-size:10px;color:var(--muted)}
+.log-clr{background:none;border:1px solid var(--border);color:var(--muted);padding:2px 7px;border-radius:3px;cursor:pointer;font-size:10px;font-family:inherit;}
+.log-clr:hover{color:var(--text)}
+#log-stream{flex:1;overflow-y:auto;padding:5px 12px;display:flex;flex-direction:column;gap:1px}
+.log-line{display:flex;gap:8px;font-size:11px;line-height:1.45;animation:logIn .15s ease}
+@keyframes logIn{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}
+.log-time{color:var(--muted);flex-shrink:0}
+.log-msg{flex:1;word-break:break-word}
+.log-line.phase .log-msg{color:var(--blue);font-weight:700}
+.log-line.setup .log-msg{color:var(--cyan)}
+.log-line.success .log-msg{color:var(--green)}
+.log-line.warn .log-msg{color:var(--yellow)}
+.log-line.write .log-msg{color:var(--orange)}
+.log-line.observer .log-msg{color:var(--purple)}
+.log-line.vacuum .log-msg{color:var(--orange)}
+.log-line.action .log-msg{color:var(--yellow)}
+.log-line.scan .log-msg{color:#79c0ff}
+.log-line.query .log-msg{color:var(--text);font-style:italic}
+.log-line.info .log-msg{color:var(--text)}
+
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:var(--bg)}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>&#9889; Atomic-Market MVCC Visualizer</h1>
+  <span class="sub">PostgreSQL Heap Tuple Versioning &middot; Simulated via SQLite</span>
+  <span class="tag">DSCI 551 &middot; Ketan Totlani &middot; PostgreSQL MVCC</span>
+</header>
+
+<div class="stats">
+  <div class="stat">
+    <div class="stat-lbl">Current XID</div>
+    <div class="stat-val c-blue" id="s-xid">&#8212;</div>
+  </div>
+  <div class="stat">
+    <div class="stat-lbl">Live Tuples</div>
+    <div class="stat-val c-green" id="s-live">&#8212;</div>
+  </div>
+  <div class="stat">
+    <div class="stat-lbl">Dead Tuples (Bloat)</div>
+    <div class="stat-val c-red" id="s-dead">&#8212;</div>
+  </div>
+  <div class="stat">
+    <div class="stat-lbl">Current Stock</div>
+    <div class="stat-val" id="s-qty">&#8212;</div>
+  </div>
+  <div class="stat">
+    <div class="stat-lbl">Index Status</div>
+    <div class="stat-val" id="s-idx" style="font-size:12px">&#8212;</div>
+  </div>
+</div>
+
+<!-- ── ALWAYS-VISIBLE OVERVIEW STRIP ── -->
+<div class="overview-strip">
+
+  <!-- Card 1: B-Tree Indexing -->
+  <div class="ov-card">
+    <div class="ov-title">Phase 1 &mdash; B-Tree Indexing</div>
+    <div class="ov-row">
+      <span class="ov-key">Scan type:</span>
+      <span class="ov-badge none" id="ov-scan-badge">not run</span>
+    </div>
+    <div class="ov-row">
+      <span class="ov-key">Before index:</span>
+      <span class="ov-val c-muted" id="ov-seq-cost">O(N) &mdash; full heap read</span>
+    </div>
+    <div class="ov-row">
+      <span class="ov-key">After index:</span>
+      <span class="ov-val c-muted" id="ov-idx-cost">O(log N) &mdash; direct lookup</span>
+    </div>
+  </div>
+
+  <!-- Card 2: Snapshot Isolation -->
+  <div class="ov-card">
+    <div class="ov-title">Phase 2 &mdash; Snapshot Isolation (MVCC)</div>
+    <div class="ov-row">
+      <span class="ov-key">Snapshot XID:</span>
+      <span class="ov-val c-purple" id="ov-xid">&#8212;</span>
+      &nbsp;
+      <span class="ov-badge waiting" id="ov-mvcc-badge">waiting</span>
+    </div>
+    <div class="ov-row">
+      <span class="ov-key">Observer read:</span>
+      <span class="ov-val c-purple" id="ov-obs-val">&#8212;</span>
+      &nbsp;&nbsp;
+      <span class="ov-key">Live heap:</span>
+      <span class="ov-val c-green" id="ov-live-val">&#8212;</span>
+    </div>
+    <div class="ov-proof-line" id="ov-proof-line">Run Phase 2 to demonstrate non-blocking reads</div>
+  </div>
+
+  <!-- Card 3: Tuple Bloat / VACUUM -->
+  <div class="ov-card">
+    <div class="ov-title">Phase 3 &mdash; Tuple Bloat &amp; VACUUM</div>
+    <div class="ov-row">
+      <span class="ov-key">Dead tuples:</span>
+      <span class="ov-val c-red" id="ov-dead">&#8212;</span>
+      &nbsp;
+      <span class="ov-badge none" id="ov-vac-badge">no bloat</span>
+    </div>
+    <div class="ov-row">
+      <span class="ov-key">Cause:</span>
+      <span class="ov-val c-muted" id="ov-bloat-cause">MVCC copy-on-write</span>
+    </div>
+    <div class="ov-proof-line" id="ov-vac-line">Each UPDATE leaves a dead tuple in the heap</div>
+  </div>
+
+</div>
+
+<div class="main">
+
+  <!-- LEFT -->
+  <div class="left">
+    <div class="phase-card">
+      <h3>Setup</h3>
+      <p>Initialize the inventory heap with 100 Golden Tickets. Resets all state and logs.</p>
+      <button class="btn" id="btn-setup" onclick="runSetup()">Initialize Database</button>
+    </div>
+
+    <div class="phase-card">
+      <h3>Phase 1 &middot; B-Tree Indexing</h3>
+      <p>Sequential Scan (no index) &rarr; watch yellow pulse on each slot read. Then build idx_item_name &rarr; blue glow on direct slot fetch. Proves O(N) vs O(log N).</p>
+      <button class="btn" id="btn-idx" onclick="runIndexing()">Run Indexing Demo</button>
+    </div>
+
+    <div class="phase-card">
+      <h3>Phase 2 &middot; MVCC Flash Sale</h3>
+      <p>20 concurrent buyers + REPEATABLE READ observer. Watch copy-on-write heap bloat live. Observer panel shows snapshot isolation proof.</p>
+      <button class="btn" id="btn-mvcc" onclick="runMVCC()">Launch Flash Sale</button>
+    </div>
+
+    <div class="phase-card">
+      <h3>Phase 3 &middot; VACUUM</h3>
+      <p>Trigger garbage collection. Dead slots disappear one by one; heap compacts to 1 live tuple.</p>
+      <button class="btn" id="btn-vac" onclick="runVacuum()">Run VACUUM</button>
+    </div>
+
+    <!-- OBSERVER PANEL — snapshot isolation proof -->
+    <div class="obs-panel" id="obs-panel">
+      <h3>Observer (REPEATABLE READ)</h3>
+      <div class="obs-row">Snapshot XID: <b id="obs-xid">&#8212;</b></div>
+      <div class="obs-snap-box">
+        <div class="obs-snap-col">
+          <div class="obs-snap-label">Snapshot Read</div>
+          <div class="obs-snap-val" id="obs-snap-qty">&#8212;</div>
+          <div style="font-size:9px;color:var(--muted);margin-top:2px">frozen at open</div>
+        </div>
+        <div class="obs-snap-col live-col">
+          <div class="obs-snap-label">Live Heap Now</div>
+          <div class="obs-snap-val" id="obs-live-qty">&#8212;</div>
+          <div style="font-size:9px;color:var(--muted);margin-top:2px">actual qty</div>
+        </div>
+      </div>
+      <div class="obs-proof" id="obs-proof"></div>
+    </div>
+
+    <div class="legend">
+      <div class="legend-title">Legend</div>
+      <div class="legend-row"><div class="dot live"></div>LIVE &mdash; visible to queries</div>
+      <div class="legend-row"><div class="dot dead"></div>DEAD &mdash; bloat, invisible to queries</div>
+      <div class="legend-row"><div class="dot" style="background:var(--yellow)"></div>Yellow pulse &mdash; Seq Scan reading slot</div>
+      <div class="legend-row"><div class="dot blue"></div>Blue glow &mdash; Index Scan direct fetch</div>
+      <div class="legend-row"><div class="dot" style="background:var(--purple)"></div>Purple ring &mdash; Observer's snapshot tuple</div>
+    </div>
+  </div>
+
+  <!-- RIGHT -->
+  <div class="right">
+    <div class="heap-wrap">
+      <!-- Scan mode banners -->
+      <div class="scan-banner seq" id="banner-seq">
+        &#9654; SEQUENTIAL SCAN active &mdash; reading ALL slots O(N)
+      </div>
+      <div class="scan-banner idx" id="banner-idx">
+        &#9654; INDEX SCAN active &mdash; direct B-Tree lookup O(log N)
+      </div>
+
+      <div class="section-hdr">
+        Heap Page 0 &mdash; Physical Tuple Storage
+        <button class="view-toggle active" id="toggle-grid" onclick="setView('grid')">Grid View</button>
+        <button class="view-toggle" id="toggle-table" onclick="setView('table')">Disk Dump</button>
+      </div>
+
+      <div id="heap-grid">
+        <div class="empty-heap">Click "Initialize Database" to begin.</div>
+      </div>
+
+      <div id="heap-table-wrap" style="display:none">
+        <div class="dump-header">--- DISK MEMORY DUMP: <span id="dump-phase-label">Heap Page 0</span> ---</div>
+        <table id="heap-table">
+          <thead>
+            <tr>
+              <th>SLOT</th><th>XMIN (Created)</th><th>XMAX (Expired)</th>
+              <th>ITEM</th><th>QTY</th><th>STATE</th>
+            </tr>
+          </thead>
+          <tbody id="heap-tbody">
+            <tr><td colspan="6" style="color:var(--muted);padding:14px">
+              Click "Initialize Database" to begin.
+            </td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="btree-section">
+      <div class="section-hdr">B-Tree Index &mdash; idx_item_name</div>
+      <div id="btree-viz">
+        <div class="no-idx-msg">No index yet. Run Phase 1 to build B-Tree.</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<div class="log-panel">
+  <div class="log-hdr">
+    <h3>Execution Log</h3>
+    <span class="log-cnt" id="log-cnt">0 entries</span>
+    <button class="log-clr" onclick="clearLogView()">Clear View</button>
+  </div>
+  <div id="log-stream"></div>
+</div>
+
+<script>
+let logSince = 0;
+let currentView = 'grid';
+let lastTuples = [];
+let obsSnapQty = null;     // value observer locked in at snapshot open
+let obsSnapping = false;   // observer is active
+
+setInterval(fetchState, 500);
+setInterval(fetchLogs,  400);
+
+// ── STATE POLLING ──
+async function fetchState() {
+  try {
+    const r = await fetch('/api/state');
+    if (!r.ok) return;
+    const d = await r.json();
+    updateStats(d);
+    lastTuples = d.tuples || [];
+    if (currentView === 'grid') renderGrid(lastTuples);
+    else renderTable(lastTuples);
+    renderBTree(d);
+
+    // Update the "Live Heap Now" column in the observer panel
+    if (obsSnapping && d.current_qty !== null) {
+      document.getElementById('obs-live-qty').textContent = d.current_qty;
+    }
+  } catch(e) {}
+}
+
+// ── LOG POLLING ──
+async function fetchLogs() {
+  try {
+    const r = await fetch(`/api/logs?since=${logSince}`);
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d.logs && d.logs.length > 0) {
+      appendLogs(d.logs);
+      logSince = d.total;
+    }
+  } catch(e) {}
+}
+
+// ── LOG-DRIVEN SIDE EFFECTS ──
+function handleLogEntry(e) {
+  const msg = e.msg;
+
+  // ── Observer panel + overview strip ──
+  if (msg.includes('Snapshot XID =')) {
+    const m = msg.match(/Snapshot XID = (\d+)/);
+    if (m) {
+      document.getElementById('obs-xid').textContent = m[1];
+      document.getElementById('obs-panel').style.display = 'block';
+      document.getElementById('ov-xid').textContent = m[1];
+      const b = document.getElementById('ov-mvcc-badge');
+      b.textContent = 'snapshot open'; b.className = 'ov-badge waiting';
+      obsSnapping = true;
+    }
+  }
+  if (msg.includes('Initial snapshot read -> qty =')) {
+    const m = msg.match(/qty = (\S+)/);
+    if (m) {
+      obsSnapQty = m[1];
+      document.getElementById('obs-snap-qty').textContent = m[1];
+      document.getElementById('obs-live-qty').textContent = m[1];
+      document.getElementById('obs-proof').textContent = '';
+      document.getElementById('ov-obs-val').textContent = m[1];
+      document.getElementById('ov-live-val').textContent = m[1];
+      document.getElementById('ov-proof-line').textContent =
+        'Observer locked in at ' + m[1] + ' — watching for divergence...';
+      document.getElementById('ov-proof-line').className = 'ov-proof-line';
+      markObsReading(true);
+    }
+  }
+  if (msg.includes('NON-BLOCKING MVCC PROVEN')) {
+    const proof = 'Observer read ' + obsSnapQty + ' consistently — heap diverged to ' +
+      (document.getElementById('ov-live-val').textContent) + ' — NON-BLOCKING MVCC PROVEN';
+    document.getElementById('obs-proof').textContent =
+      'Snapshot saw ' + obsSnapQty + ' while heap changed — MVCC PROVEN';
+    document.getElementById('ov-proof-line').textContent = proof;
+    document.getElementById('ov-proof-line').className = 'ov-proof-line proven';
+    const b = document.getElementById('ov-mvcc-badge');
+    b.textContent = 'PROVEN'; b.className = 'ov-badge proven';
+    obsSnapping = false;
+    markObsReading(false);
+  }
+  if (msg.includes('Database ready')) {
+    document.getElementById('obs-panel').style.display = 'none';
+    document.getElementById('obs-snap-qty').textContent = '—';
+    document.getElementById('obs-live-qty').textContent = '—';
+    document.getElementById('obs-proof').textContent = '';
+    document.getElementById('ov-xid').textContent = '—';
+    document.getElementById('ov-obs-val').textContent = '—';
+    document.getElementById('ov-live-val').textContent = '—';
+    document.getElementById('ov-proof-line').textContent = 'Run Phase 2 to demonstrate non-blocking reads';
+    document.getElementById('ov-proof-line').className = 'ov-proof-line';
+    const b = document.getElementById('ov-mvcc-badge');
+    b.textContent = 'waiting'; b.className = 'ov-badge waiting';
+    obsSnapQty = null; obsSnapping = false;
+    markObsReading(false);
+  }
+
+  // ── Dump header label updates ──
+  if (msg.includes('PHASE 1')) setDumpLabel('INITIAL STATE');
+  if (msg.includes('SWARM] All 20')) setDumpLabel('AFTER SWARM (TUPLE BLOAT EXPOSED)');
+  if (msg.includes('[VACUUM] Complete')) setDumpLabel('AFTER VACUUM (SPACE RECLAIMED)');
+  if (msg.includes('Database ready')) setDumpLabel('Heap Page 0');
+
+  // ── Overview: indexing phase ──
+  if (msg.includes('SEQUENTIAL SCAN (Seq Scan)')) {
+    const b = document.getElementById('ov-scan-badge');
+    b.textContent = 'SEQ SCAN running'; b.className = 'ov-badge seq';
+    document.getElementById('ov-seq-cost').className = 'ov-val c-yellow';
+  }
+  if (msg.includes('Index Scan complete')) {
+    const b = document.getElementById('ov-scan-badge');
+    b.textContent = 'INDEX SCAN active'; b.className = 'ov-badge idx';
+    document.getElementById('ov-idx-cost').className = 'ov-val c-blue';
+  }
+  if (msg.includes('B-Tree root node created')) {
+    document.getElementById('ov-idx-cost').className = 'ov-val c-blue';
+  }
+
+  // ── Overview: vacuum ──
+  if (msg.includes('[VACUUM] Complete')) {
+    const m = msg.match(/Reclaimed (\d+)/);
+    if (m) {
+      const b = document.getElementById('ov-vac-badge');
+      b.textContent = 'reclaimed ' + m[1]; b.className = 'ov-badge clean';
+      document.getElementById('ov-vac-line').textContent =
+        'VACUUM reclaimed ' + m[1] + ' dead slots — Free Space Map updated';
+      document.getElementById('ov-vac-line').className = 'ov-proof-line proven';
+    }
+  }
+
+  // ── Seq Scan slot highlight (yellow pulse) ──
+  if (e.level === 'scan' && msg.includes('Seq Scan slot')) {
+    const m = msg.match(/Seq Scan slot (\d+)/);
+    if (m) {
+      showBanner('seq');
+      animateSlot(+m[1], 'seq-scanning', 800);
+    }
+  }
+
+  // ── Index Scan slot highlight (blue glow) ──
+  if (e.level === 'scan' && msg.includes('Slot pointer:')) {
+    const m = msg.match(/Slot pointer: (\d+)/);
+    if (m) {
+      showBanner('idx');
+      animateSlot(+m[1], 'idx-scanning', 1200);
+    }
+  }
+
+  // ── Hide seq banner when index scan starts ──
+  if (e.level === 'action' && msg.includes('INDEX')) hideBanner('seq');
+  if (e.level === 'success' && msg.includes('Index Scan complete')) {
+    setTimeout(() => hideBanner('idx'), 1000);
+  }
+}
+
+function animateSlot(slotNum, cls, ms) {
+  // Grid card
+  const card = document.querySelector(`.tuple-slot[data-slot="${slotNum}"]`);
+  if (card) {
+    card.classList.remove('seq-scanning','idx-scanning');
+    void card.offsetWidth;
+    card.classList.add(cls);
+    setTimeout(() => card.classList.remove(cls), ms);
+  }
+  // Table row
+  const row = document.querySelector(`#heap-tbody tr[data-slot="${slotNum}"]`);
+  if (row) {
+    row.classList.remove('seq-scanning','idx-scanning');
+    void row.offsetWidth;
+    row.classList.add(cls);
+    setTimeout(() => row.classList.remove(cls), ms);
+  }
+}
+
+function markObsReading(on) {
+  document.querySelectorAll('.tuple-slot').forEach(el =>
+    el.classList.toggle('obs-reading', on && el.classList.contains('live')));
+  document.querySelectorAll('#heap-tbody tr').forEach(row =>
+    row.classList.toggle('obs-reading', on && row.classList.contains('live')));
+}
+
+function setDumpLabel(text) {
+  const el = document.getElementById('dump-phase-label');
+  if (el) el.textContent = text;
+}
+
+function showBanner(type) {
+  document.getElementById('banner-seq').classList.toggle('active', type === 'seq');
+  document.getElementById('banner-idx').classList.toggle('active', type === 'idx');
+}
+function hideBanner(type) {
+  document.getElementById('banner-' + type).classList.remove('active');
+}
+
+// ── STATS ──
+function updateStats(d) {
+  document.getElementById('s-xid').textContent  = d.current_xid ?? '—';
+  document.getElementById('s-live').textContent = d.live_count ?? '—';
+  document.getElementById('s-dead').textContent = d.dead_count ?? '—';
+  const qtyEl = document.getElementById('s-qty');
+  qtyEl.textContent = d.current_qty ?? '—';
+  qtyEl.className = 'stat-val';
+  if (d.current_qty !== null && d.current_qty !== undefined) {
+    qtyEl.className = d.current_qty > 80 ? 'stat-val c-green'
+                    : d.current_qty > 50 ? 'stat-val c-purple'
+                    : 'stat-val c-red';
+  }
+  const idxEl = document.getElementById('s-idx');
+  if (d.has_index) {
+    idxEl.innerHTML = '&#10003; B-Tree Active';
+    idxEl.className = 'stat-val c-green';
+    idxEl.style.color = '';
+  } else {
+    idxEl.innerHTML = '&#10007; No Index';
+    idxEl.className = 'stat-val';
+    idxEl.style.color = 'var(--muted)';
+  }
+
+  // ── Overview strip: live heap + dead count ──
+  const dead = d.dead_count ?? 0;
+  document.getElementById('ov-dead').textContent = dead;
+  const vacBadge = document.getElementById('ov-vac-badge');
+  if (dead === 0) {
+    vacBadge.textContent = 'no bloat'; vacBadge.className = 'ov-badge clean';
+    document.getElementById('ov-vac-line').textContent = 'Heap is clean — run Phase 2 to generate bloat';
+    document.getElementById('ov-vac-line').className = 'ov-proof-line';
+  } else {
+    vacBadge.textContent = dead + ' dead slots'; vacBadge.className = 'ov-badge bloat';
+    document.getElementById('ov-vac-line').textContent =
+      'Run VACUUM to reclaim ' + dead + ' dead slot' + (dead > 1 ? 's' : '');
+    document.getElementById('ov-vac-line').className = 'ov-proof-line';
+  }
+
+  // Observer "Live Heap Now" in overview
+  if (obsSnapping && d.current_qty !== null) {
+    document.getElementById('obs-live-qty').textContent = d.current_qty;
+    document.getElementById('ov-live-val').textContent  = d.current_qty;
+  }
+}
+
+// ── GRID VIEW ──
+function renderGrid(tuples) {
+  if (!tuples || tuples.length === 0) return;
+  const grid = document.getElementById('heap-grid');
+  const emptyMsg = grid.querySelector('.empty-heap');
+  if (emptyMsg) emptyMsg.remove();
+
+  const existing = new Map();
+  grid.querySelectorAll('.tuple-slot').forEach(el => existing.set(+el.dataset.slot, el));
+
+  const currentSlots = new Set(tuples.map(t => t.slot));
+  existing.forEach((el, slot) => {
+    if (!currentSlots.has(slot)) {
+      el.classList.add('vacuuming');
+      setTimeout(() => el.remove(), 350);
+    }
+  });
+
+  tuples.forEach(tuple => {
+    if (existing.has(tuple.slot)) {
+      const el = existing.get(tuple.slot);
+      if (el.classList.contains('live') && tuple.state === 'DEAD') {
+        el.classList.add('dying');
+        setTimeout(() => fillSlot(el, tuple), 420);
+      } else {
+        fillSlot(el, tuple);
+      }
+    } else {
+      const el = document.createElement('div');
+      el.dataset.slot = tuple.slot;
+      fillSlot(el, tuple);
+      grid.appendChild(el);
+    }
+  });
+
+  // Re-apply obs-reading if observer is still active
+  if (obsSnapping) markObsReading(true);
+}
+
+function fillSlot(el, t) {
+  // Preserve animation classes while updating content
+  const keep = ['obs-reading', 'seq-scanning', 'idx-scanning'].filter(c => el.classList.contains(c));
+  el.className = 'tuple-slot ' + (t.state === 'LIVE' ? 'live' : 'dead');
+  keep.forEach(c => el.classList.add(c));
+  el.innerHTML = `
+    <div class="slot-num">SLOT ${t.slot}</div>
+    <div class="field"><span class="k">xmin</span> <span class="v">${t.xmin}</span></div>
+    <div class="field"><span class="k">xmax</span> <span class="v">${t.xmax || 0}</span></div>
+    <div class="field"><span class="k">qty </span> <span class="v">${t.quantity}</span></div>
+    <span class="state-badge">${t.state}</span>
+  `;
+}
+
+// ── TABLE VIEW (pageinspect-style disk dump) ──
+function renderTable(tuples) {
+  if (!tuples || tuples.length === 0) return;
+  const tbody = document.getElementById('heap-tbody');
+
+  const existing = new Map();
+  tbody.querySelectorAll('tr[data-slot]').forEach(r => existing.set(+r.dataset.slot, r));
+  const currentSlots = new Set(tuples.map(t => t.slot));
+
+  // Remove vacuumed rows
+  existing.forEach((row, slot) => {
+    if (!currentSlots.has(slot)) {
+      row.style.animation = 'rowDie .3s ease forwards';
+      setTimeout(() => row.remove(), 320);
+    }
+  });
+
+  tuples.forEach(t => {
+    if (existing.has(t.slot)) {
+      const row = existing.get(t.slot);
+      const wasDead = row.classList.contains('dead');
+      const nowDead = t.state === 'DEAD';
+      if (!wasDead && nowDead) {
+        row.classList.add('dying');
+        setTimeout(() => { fillRow(row, t); row.classList.remove('dying'); }, 420);
+      } else {
+        fillRow(row, t);
+      }
+    } else {
+      const row = document.createElement('tr');
+      row.dataset.slot = t.slot;
+      fillRow(row, t);
+      tbody.appendChild(row);
+    }
+  });
+
+  // Re-apply obs-reading if observer active
+  if (obsSnapping) markObsReading(true);
+}
+
+function fillRow(row, t) {
+  const keep = ['obs-reading','seq-scanning','idx-scanning'].filter(c => row.classList.contains(c));
+  row.className = t.state === 'LIVE' ? 'live' : 'dead';
+  keep.forEach(c => row.classList.add(c));
+  const stateLabel = t.state === 'LIVE' ? 'LIVE' : 'DEAD (Bloat)';
+  row.innerHTML = `
+    <td>${t.slot}</td>
+    <td>${t.xmin}</td>
+    <td>${t.xmax || 0}</td>
+    <td>${t.item}</td>
+    <td>${t.quantity}</td>
+    <td>${stateLabel}</td>
+  `;
+}
+
+// ── VIEW TOGGLE ──
+function setView(v) {
+  currentView = v;
+  const grid = document.getElementById('heap-grid');
+  const tbl  = document.getElementById('heap-table-wrap');
+  if (v === 'grid') {
+    grid.style.display = 'flex'; tbl.style.display = 'none';
+    document.getElementById('toggle-grid').classList.add('active');
+    document.getElementById('toggle-table').classList.remove('active');
+    renderGrid(lastTuples);
+  } else {
+    grid.style.display = 'none'; tbl.style.display = 'block';
+    document.getElementById('toggle-grid').classList.remove('active');
+    document.getElementById('toggle-table').classList.add('active');
+    renderTable(lastTuples);
+  }
+}
+
+// ── B-TREE ──
+function renderBTree(d) {
+  const viz = document.getElementById('btree-viz');
+  if (!d.has_index) {
+    viz.innerHTML = '<div class="no-idx-msg">No index. Run Phase 1 to build B-Tree.</div>';
+    return;
+  }
+  const live = (d.tuples || []).find(t => t.state === 'LIVE');
+  viz.innerHTML = `
+    <div class="btree-row">
+      <div class="btree-node root">
+        <div style="font-size:9px;color:var(--muted)">ROOT NODE</div>
+        <div>idx_item_name</div>
+      </div>
+    </div>
+    <div class="btree-conn"></div>
+    <div class="btree-lbl">key lookup</div>
+    <div class="btree-conn"></div>
+    <div class="btree-row">
+      <div class="btree-node leaf">
+        <div style="font-size:9px;color:var(--muted)">LEAF NODE</div>
+        <div>'Golden Ticket'</div>
+        <div style="font-size:9px">&rarr; slot ${live ? live.slot : '?'}</div>
+      </div>
+    </div>
+    <div class="btree-conn"></div>
+    <div class="btree-row">
+      <div class="btree-node heap-ref">
+        Heap Slot ${live ? live.slot : '?'} &nbsp;|&nbsp;
+        xmin=${live ? live.xmin : '?'} &nbsp;|&nbsp;
+        xmax=0 &nbsp;|&nbsp; qty=${live ? live.quantity : '?'} &nbsp;|&nbsp; LIVE
+      </div>
+    </div>
+  `;
+}
+
+// ── LOGS ──
+function appendLogs(entries) {
+  const stream = document.getElementById('log-stream');
+  const atBottom = stream.scrollHeight - stream.clientHeight <= stream.scrollTop + 30;
+  entries.forEach(e => {
+    handleLogEntry(e);   // drive side effects
+    const div = document.createElement('div');
+    div.className = 'log-line ' + e.level;
+    div.innerHTML = `<span class="log-time">${e.time}</span><span class="log-msg">${colorizeMsg(esc(e.msg))}</span>`;
+    stream.appendChild(div);
+  });
+  document.getElementById('log-cnt').textContent = logSince + ' entries';
+  if (atBottom) stream.scrollTop = stream.scrollHeight;
+}
+
+function clearLogView() { document.getElementById('log-stream').innerHTML = ''; }
+
+function esc(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// Highlight LIVE/DEAD/XID keywords inside an already-escaped log message
+function colorizeMsg(escaped) {
+  return escaped
+    // DEAD (Bloat) or -> DEAD  — red
+    .replace(/(DEAD(?:\s*\(Bloat\))?)/g,
+      '<span style="color:var(--red);font-weight:700">$1</span>')
+    // -> LIVE  — green
+    .replace(/(LIVE)/g,
+      '<span style="color:var(--green);font-weight:700">$1</span>')
+    // XID=NNNN  — blue
+    .replace(/(XID=\d+)/g,
+      '<span style="color:var(--blue)">$1</span>')
+    // slot N  — muted highlight
+    .replace(/\b(slot \d+)\b/g,
+      '<span style="color:var(--cyan)">$1</span>')
+    // qty=N — show in yellow
+    .replace(/\b(qty=\d+)/g,
+      '<span style="color:var(--yellow)">$1</span>');
+}
+
+// ── BUTTON HANDLERS ──
+async function runSetup() {
+  await fetch('/api/setup', { method:'POST' });
+  logSince = 0; lastTuples = [];
+  document.getElementById('heap-grid').innerHTML = '<div class="empty-heap">Initializing...</div>';
+  document.getElementById('heap-tbody').innerHTML =
+    '<tr><td colspan="6" style="color:var(--muted);padding:14px">Initializing...</td></tr>';
+  document.getElementById('log-stream').innerHTML = '';
+  setDumpLabel('INITIAL STATE');
+  hideBanner('seq'); hideBanner('idx');
+}
+
+async function runIndexing() {
+  setRunning('btn-idx', 6000);
+  await fetch('/api/run/indexing', { method:'POST' });
+}
+
+async function runMVCC() {
+  setRunning('btn-mvcc', 9000);
+  await fetch('/api/run/mvcc', { method:'POST' });
+}
+
+async function runVacuum() {
+  setRunning('btn-vac', 5000);
+  await fetch('/api/run/vacuum', { method:'POST' });
+}
+
+function setRunning(id, ms) {
+  const btn = document.getElementById(id);
+  btn.disabled = true; btn.classList.add('running');
+  setTimeout(() => { btn.disabled = false; btn.classList.remove('running'); }, ms);
+}
+</script>
+</body>
+</html>
